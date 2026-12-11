@@ -1,14 +1,28 @@
 [package]
 name = "crosshair-studio"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Overlay crosshair berbasis SVG untuk Windows"
 
 [dependencies]
-eframe = { version = "0.38", features = ["glow"] }
-resvg = "0.51"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "accesskit", "clipboard"] }
+resvg = { version = "0.51", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 directories = "6"
 rfd = "0.18"
 global-hotkey = "0.11"
+
+[target.'cfg(windows)'.dependencies]
+tray-icon = { version = "0.28", default-features = false }
+winreg = "0.55"
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Dwm", "Win32_Graphics_Gdi", "Win32_Security", "Win32_System_Com", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
+[build-dependencies]
+resvg = { version = "0.51", default-features = false }
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+opt-level = "s"

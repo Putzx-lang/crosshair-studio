@@ -12,13 +12,25 @@ Tidak perlu instalasi — cukup jalankan file `.exe`-nya.
 
 ## Fitur
 
-- Overlay transparan yang selalu di atas jendela lain dan bisa ditembus klik.
-- Posisi crosshair diatur bebas: masukkan offset X/Y, tombol panah, atau drag overlay langsung
+- Overlay tanpa dekorasi dengan kanvas alpha transparan, selalu di atas jendela lain,
+  dan bisa ditembus klik. Hanya bentuk SVG crosshair yang dirender.
+- Panel dibagi menjadi tab **Crosshair**, **Atur**, dan **Pengaturan**, tanpa halaman
+  pengaturan panjang yang perlu di-scroll.
+- Posisi crosshair diatur lewat offset X/Y, tombol panah, atau drag overlay langsung
   (mode "Atur posisi").
 - Ukuran dan opasitas bisa diubah kapan saja, langsung terlihat.
+- Tema gelap berlapis dan tema terang tersedia, dengan pilihan yang tersimpan otomatis.
 - 8 template SVG bawaan, dirender ulang setiap ada perubahan.
-- Editor SVG bawaan aplikasi + tombol muat/simpan file `.svg`.
+- Editor SVG dalam dialog + tombol muat/simpan file `.svg`; SVG yang tidak valid tidak
+  mengganti crosshair yang sedang dipakai.
 - Pengaturan (SVG, ukuran, opasitas, offset) tersimpan otomatis.
+- Tombol X menyembunyikan panel ke system tray; crosshair tetap berjalan. Klik ikon tray
+  untuk membuka panel, tampilkan/sembunyikan crosshair, atau keluar sepenuhnya.
+- Installer per pengguna tersedia di tab Pengaturan. Installer membuat shortcut Start Menu
+  dan entri uninstall tanpa hak administrator; pengaturan tetap disimpan saat uninstall
+  kecuali kamu memilih untuk menghapusnya.
+- Ikon aplikasi berbasis SVG dipakai pada jendela, tray, shortcut, dan executable bila
+  resource compiler Windows tersedia.
 
 ## Menjalankan
 
@@ -44,12 +56,13 @@ cargo build --release
 
 ## Cara pakai
 
-1. Pilih template di galeri, atau tempel kode SVG di kotak editor, atau klik
-   **Muat file SVG...**.
-2. Atur **Ukuran** dan **Opasitas**.
-3. Aktifkan **Atur posisi (drag di overlay)**, lalu drag overlay ke tempat yang diinginkan.
-   Panah = geser 1 px, Shift + Panah = 10 px. Matikan lagi untuk mengunci posisi.
-4. Centang/hilangkan **Tampilkan overlay** untuk menyembunyikan crosshair tanpa menutup aplikasi.
+1. Pada tab **Crosshair**, pilih template, muat file SVG, atau buka editor untuk menempelkan
+   kode SVG.
+2. Pada tab **Atur**, sesuaikan ukuran, opasitas, dan posisi. Aktifkan **Atur posisi (F8)**
+   untuk menyeret crosshair; Esc atau F8 menguncinya.
+3. F7 menampilkan atau menyembunyikan crosshair. Menutup panel menyimpannya di system tray.
+4. Buka tab **Pengaturan** untuk memilih tema, memasang aplikasi, uninstall, atau keluar
+   sepenuhnya.
 
 Hotkey global (bisa dipakai walau panel sedang tidak fokus):
 
