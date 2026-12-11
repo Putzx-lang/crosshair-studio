@@ -4,6 +4,12 @@ Overlay crosshair untuk Windows, ditulis dengan Rust. Semua crosshair berasal da
 tidak ada file PNG yang dipakai atau dibuat. Kamu bisa memakai template bawaan, memuat file
 `.svg` sendiri, atau menulis/menempel kode SVG langsung di aplikasi.
 
+## Download
+
+Unduh `crosshair-studio.exe` terbaru di halaman
+[Releases](https://github.com/Putzx-lang/crosshair-studio/releases/latest).
+Tidak perlu instalasi — cukup jalankan file `.exe`-nya.
+
 ## Fitur
 
 - Overlay transparan yang selalu di atas jendela lain dan bisa ditembus klik.
@@ -16,19 +22,25 @@ tidak ada file PNG yang dipakai atau dibuat. Kamu bisa memakai template bawaan, 
 
 ## Menjalankan
 
-Prasyarat: Rust (rustup) dan MSVC Build Tools untuk Windows.
+Prasyarat: Rust (rustup), MSVC Build Tools, dan Windows SDK import libraries.
+
+Cara termudah:
+
+```powershell
+.\build.ps1 dev     # build debug
+.\build.ps1         # build rilis
+```
+
+Skrip itu otomatis menyiapkan compiler MSVC dan library Windows SDK, jadi tidak perlu
+membuka "Developer PowerShell for VS". Hasil rilis: `target\release\crosshair-studio.exe`.
+
+Kalau memakai `cargo` langsung, pastikan environment build MSVC + SDK sudah aktif
+(misalnya dari Developer PowerShell for VS), lalu:
 
 ```powershell
 cargo run
-```
-
-Build rilis:
-
-```powershell
 cargo build --release
 ```
-
-Hasilnya: `target\release\crosshair-studio.exe`.
 
 ## Cara pakai
 
@@ -38,6 +50,11 @@ Hasilnya: `target\release\crosshair-studio.exe`.
 3. Aktifkan **Atur posisi (drag di overlay)**, lalu drag overlay ke tempat yang diinginkan.
    Panah = geser 1 px, Shift + Panah = 10 px. Matikan lagi untuk mengunci posisi.
 4. Centang/hilangkan **Tampilkan overlay** untuk menyembunyikan crosshair tanpa menutup aplikasi.
+
+Hotkey global (bisa dipakai walau panel sedang tidak fokus):
+
+- **F7** = tampilkan/sembunyikan overlay.
+- **F8** = nyalakan/matikan mode atur posisi.
 
 Pengaturan tersimpan di:
 
@@ -60,4 +77,5 @@ File SVG ada di `assets/templates/` dan disertakan ke dalam binary saat build
   Gunakan bentuk/path untuk crosshair.
 - Beberapa game dengan anti-cheat ketat dapat menandai aplikasi overlay apa pun.
   Gunakan dengan risiko sendiri.
-- Aplikasi ini belum memakai hotkey global; kontrol dilakukan dari panel.
+- Hotkey F7/F8 bersifat global; kalau game memakai tombol yang sama, ganti pengaturan
+  hotkey di kode (`src/app.rs`, fungsi `setup_hotkeys`).

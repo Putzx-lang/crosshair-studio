@@ -1,12 +1,20 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
+use global_hotkey::hotkey::{Code, HotKey};
+use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::config::Config;
 use crate::render;
 use crate::templates::{Template, TEMPLATES};
 
 const OVERLAY_VIEWPORT: &str = "crosshair_overlay";
+
+#[derive(Clone, Copy, Debug)]
+enum HotkeyAction {
+    ToggleOverlay,
+    ToggleEdit,
+}
 
 pub struct CrosshairApp {
     svg_text: String,
@@ -31,6 +39,9 @@ pub struct CrosshairApp {
 
     dirty: bool,
     last_save: Instant,
+
+    hotkey_rx: Option<std::sync::mpsc::Receiver<HotkeyAction>>,
+    _hotkey_manager: Option<GlobalHotKeyManager>,
 }
 
 impl CrosshairApp {
@@ -53,6 +64,10 @@ impl CrosshairApp {
 
         let selected_template = TEMPLATES.iter().position(|t| t.svg == config.svg);
         let first_run = !Config::exists();
+        let (hotkey_manager, hotkey_rx) = match Self::setup_hotkeys(&cc.egui_ctx) {
+            Some((manager, rx)) => (Some(manager), Some(rx)),
+            None => (None, None),
+        };
 
         Self {
             svg_text: config.svg,
@@ -75,8 +90,81 @@ impl CrosshairApp {
             last_sent_pos: None,
             last_sent_size: None,
             last_passthrough: None,
-            dirty: false,
+            dirty: first_run,
             last_save: Instant::now(),
+            hotkey_rx,
+            _hotkey_manager: hotkey_manager,
+        }
+    }
+
+    /// F7 = tampil/sembunyikan overlay, F8 = mode atur posisi.
+    fn setup_hotkeys(
+        ctx: &egui::Context,
+    ) -> Option<(GlobalHotKeyManager, std::sync::mpsc::Receiver<HotkeyAction>)> {
+        let manager = GlobalHotKeyManager::new().ok()?;
+        let toggle = HotKey::new(None, Code::F7);
+        let edit = HotKey::new(None, Code::F8);
+        manager.register(toggle).ok()?;
+        manager.register(edit).ok()?;
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ctx = ctx.clone();
+        std::thread::Builder::new()
+            .name("global-hotkeys".to_owned())
+            .spawn(move || {
+                let receiver = GlobalHotKeyEvent::receiver();
+                while let Ok(event) = receiver.recv() {
+                    if event.state != HotKeyState::Pressed {
+                        continue;
+                    }
+                    let action = if event.id == toggle.id() {
+                        Some(HotkeyAction::ToggleOverlay)
+                    } else if event.id == edit.id() {
+                        Some(HotkeyAction::ToggleEdit)
+                    } else {
+                        None
+                    };
+                    if let Some(action) = action {
+                        if tx.send(action).is_err() {
+                            break;
+                        }
+                        ctx.request_repaint();
+                    }
+                }
+            })
+            .ok()?;
+
+        Some((manager, rx))
+    }
+
+    fn handle_hotkeys(&mut self) {
+        let Some(rx) = &self.hotkey_rx else {
+            return;
+        };
+
+        while let Ok(action) = rx.try_recv() {
+            match action {
+                HotkeyAction::ToggleOverlay => {
+                    self.show_overlay = !self.show_overlay;
+                    self.dirty = true;
+                    self.status = if self.show_overlay {
+                        "Overlay ditampilkan (F7).".to_owned()
+                    } else {
+                        "Overlay disembunyikan (F7).".to_owned()
+                    };
+                }
+                HotkeyAction::ToggleEdit => {
+                    if self.show_overlay {
+                        self.edit_mode = !self.edit_mode;
+                        self.last_passthrough = None;
+                        self.status = if self.edit_mode {
+                            "Mode atur posisi aktif (F8). Drag overlay, Esc untuk kunci.".to_owned()
+                        } else {
+                            "Posisi dikunci (F8).".to_owned()
+                        };
+                    }
+                }
+            }
         }
     }
 
@@ -165,33 +253,34 @@ impl CrosshairApp {
         }
     }
 
-    fn panel(&mut self, ctx: &egui::Context) {
+    fn panel(&mut self, ui: &mut egui::Ui) {
         egui::CentralPanel::default()
             .frame(egui::Frame::NONE.fill(egui::Color32::from_rgb(22, 23, 27)))
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    ui.heading("Crosshair Studio");
-                    ui.with_layout(
-                        egui::Layout::right_to_left(egui::Align::Center),
-                        |ui| {
-                            let mut show_overlay = self.show_overlay;
-                            if ui
-                                .checkbox(&mut show_overlay, "Tampilkan overlay")
-                                .changed()
-                            {
-                                self.show_overlay = show_overlay;
-                                self.dirty = true;
-                            }
-                        },
-                    );
-                });
+                ui.heading("Crosshair Studio");
                 ui.label(
                     egui::RichText::new("Crosshair dari SVG, tanpa PNG. Posisi bebas diatur.")
                         .small()
                         .weak(),
                 );
-                ui.add_space(6.0);
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    let mut show_overlay = self.show_overlay;
+                    if ui
+                        .checkbox(&mut show_overlay, "Tampilkan overlay")
+                        .changed()
+                    {
+                        self.show_overlay = show_overlay;
+                        self.dirty = true;
+                    }
+                    ui.label(
+                        egui::RichText::new("(F7)")
+                            .small()
+                            .weak(),
+                    );
+                });
+                ui.add_space(4.0);
                 ui.separator();
 
                 egui::ScrollArea::vertical()
@@ -440,6 +529,7 @@ impl CrosshairApp {
             ui.label("2. Atur ukuran dan opasitas sampai nyaman.");
             ui.label("3. Centang \"Atur posisi\", drag overlay ke tempatnya, lalu matikan lagi.");
             ui.label("4. Panah = geser 1 px, Shift+Panah = 10 px, Esc = kunci posisi.");
+            ui.label("Hotkey: F7 = tampil/sembunyikan overlay, F8 = mode atur posisi.");
         });
         ui.add_space(4.0);
         ui.label(
@@ -509,8 +599,8 @@ impl CrosshairApp {
                 }
 
                 if self.edit_mode {
-                    let rect = vctx.screen_rect();
-                    let drag = ui.interact(rect, egui::Id::new("crosshair_move"), egui::Sense::drag());
+                    let rect = ui.max_rect();
+                    let drag = ui.interact(rect, ui.scope_id().with("crosshair_move"), egui::Sense::drag());
                     if drag.dragged() {
                         self.offset += drag.drag_delta();
                         moved = true;
@@ -574,7 +664,7 @@ impl CrosshairApp {
                     self.last_sent_pos = Some(want);
                 }
 
-                let rect = vctx.screen_rect();
+                let rect = ui.max_rect();
                 if let Some(texture) = &self.overlay_tex {
                     let tint = egui::Color32::from_white_alpha(
                         (self.opacity.clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -644,11 +734,13 @@ impl CrosshairApp {
 }
 
 impl eframe::App for CrosshairApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.panel(ctx);
-        self.ensure_texture(ctx);
-        self.update_overlay(ctx);
-        self.autosave(ctx);
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.handle_hotkeys();
+        self.panel(ui);
+        self.ensure_texture(&ctx);
+        self.update_overlay(&ctx);
+        self.autosave(&ctx);
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
