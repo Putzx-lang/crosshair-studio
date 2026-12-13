@@ -4,12 +4,16 @@ use eframe::egui;
 use global_hotkey::hotkey::{Code, HotKey};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
-use crate::config::{Config, ThemeMode};
+use crate::config::{Config, Profile, ThemeMode};
 use crate::install;
 use crate::instance::{Instance, Signal};
+use crate::monitor::{self, MonitorInfo};
 use crate::render;
+use crate::share::{self, SharePayload};
+use crate::svg_ops;
 use crate::templates::{Template, TEMPLATES};
 use crate::tray;
+use crate::{autostart, update};
 
 const OVERLAY_VIEWPORT: &str = "crosshair_overlay";
 const SVG_MAX_BYTES: u64 = 1_000_000;
@@ -18,6 +22,13 @@ const SVG_MAX_BYTES: u64 = 1_000_000;
 enum HotkeyAction {
     ToggleOverlay,
     ToggleEdit,
+    NextProfile,
+}
+
+enum UpdateState {
+    Idle,
+    Checking(std::sync::mpsc::Receiver<Result<update::Release, String>>),
+    Done(Result<update::Release, String>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -90,13 +101,28 @@ pub struct CrosshairApp {
     svg_draft: String,
     svg_draft_error: Option<String>,
     svg_modal_open: bool,
+    profiles: Vec<Profile>,
+    active_profile: usize,
     size: f32,
     opacity: f32,
     offset: egui::Vec2,
+    stroke_color: [u8; 3],
+    fill_color: [u8; 3],
+    share_modal_open: bool,
+    share_code: String,
+    share_paste: String,
+    share_error: Option<String>,
     show_overlay: bool,
     theme: ThemeMode,
     edit_mode: bool,
     active_tab: Tab,
+    monitors: Vec<MonitorInfo>,
+    monitor_index: usize,
+    autostart_enabled: bool,
+    autostart_error: Option<String>,
+    update_state: UpdateState,
+    start_hidden: bool,
+    overlay_ppp: f32,
     remove_user_settings: bool,
     uninstall_modal_open: bool,
     uninstall_error: Option<String>,
@@ -132,9 +158,18 @@ impl CrosshairApp {
         cc: &eframe::CreationContext<'_>,
         instance: Instance,
         uninstall_requested: bool,
+        start_hidden: bool,
     ) -> Self {
         let config = Config::load();
         let theme = config.theme;
+        let stroke_color = svg_ops::preferred_color(&config.svg, "stroke").unwrap_or([57, 255, 20]);
+        let fill_color = svg_ops::preferred_color(&config.svg, "fill").unwrap_or(stroke_color);
+        let monitors = monitor::list();
+        let monitor_index = config.monitor.min(monitors.len().saturating_sub(1));
+        let (autostart_enabled, autostart_error) = match autostart::is_enabled() {
+            Ok(enabled) => (enabled, None),
+            Err(error) => (false, Some(error)),
+        };
         cc.egui_ctx.set_theme(theme.egui_theme());
         Self::apply_style(&cc.egui_ctx, theme);
 
@@ -176,15 +211,25 @@ impl CrosshairApp {
                 (None, Some(format!("Ikon tray gagal dibuat: {error}")))
             }
         };
+        // Tanpa tray, panel yang tersembunyi tidak bisa dibuka lagi; jangan sembunyikan.
+        let start_hidden = start_hidden && tray.is_some();
 
         Self {
             svg_text: config.svg,
             svg_draft: String::new(),
             svg_draft_error: None,
             svg_modal_open: false,
+            profiles: config.profiles,
+            active_profile: config.active_profile,
             size: config.size.clamp(32.0, 320.0),
             opacity: config.opacity.clamp(0.05, 1.0),
             offset: egui::vec2(config.offset[0], config.offset[1]),
+            stroke_color,
+            fill_color,
+            share_modal_open: false,
+            share_code: String::new(),
+            share_paste: String::new(),
+            share_error: None,
             show_overlay: config.show_overlay,
             theme,
             edit_mode: false,
@@ -193,6 +238,13 @@ impl CrosshairApp {
             } else {
                 Tab::Crosshair
             },
+            monitors,
+            monitor_index,
+            autostart_enabled,
+            autostart_error,
+            update_state: UpdateState::Idle,
+            start_hidden,
+            overlay_ppp: 0.0,
             remove_user_settings: false,
             uninstall_modal_open: uninstall_requested,
             uninstall_error: None,
@@ -278,10 +330,14 @@ impl CrosshairApp {
         let manager = GlobalHotKeyManager::new().map_err(|error| error.to_string())?;
         let toggle = HotKey::new(None, Code::F7);
         let edit = HotKey::new(None, Code::F8);
+        let profile = HotKey::new(None, Code::F9);
         manager
             .register(toggle)
             .map_err(|error| error.to_string())?;
         manager.register(edit).map_err(|error| error.to_string())?;
+        manager
+            .register(profile)
+            .map_err(|error| error.to_string())?;
 
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -297,6 +353,8 @@ impl CrosshairApp {
                         Some(HotkeyAction::ToggleOverlay)
                     } else if event.id == edit.id() {
                         Some(HotkeyAction::ToggleEdit)
+                    } else if event.id == profile.id() {
+                        Some(HotkeyAction::NextProfile)
                     } else {
                         None
                     };
@@ -333,6 +391,7 @@ impl CrosshairApp {
                 HotkeyAction::ToggleOverlay => self.set_overlay_visible(!self.show_overlay),
                 HotkeyAction::ToggleEdit if self.show_overlay => self.toggle_edit_mode(),
                 HotkeyAction::ToggleEdit => {}
+                HotkeyAction::NextProfile => self.cycle_profile(),
             }
         }
     }
@@ -439,6 +498,161 @@ impl CrosshairApp {
         self.set_status("Crosshair diposisikan di tengah layar.");
     }
 
+    fn sync_active_profile(&mut self) {
+        if let Some(profile) = self.profiles.get_mut(self.active_profile) {
+            profile.svg.clone_from(&self.svg_text);
+            profile.size = self.size;
+            profile.opacity = self.opacity;
+            profile.offset = [self.offset.x, self.offset.y];
+        }
+    }
+
+    fn load_profile(&mut self, profile: &Profile) {
+        self.svg_text.clone_from(&profile.svg);
+        self.size = profile.size.clamp(32.0, 320.0);
+        self.opacity = profile.opacity.clamp(0.05, 1.0);
+        self.offset = egui::vec2(profile.offset[0], profile.offset[1]);
+        self.selected_template = TEMPLATES
+            .iter()
+            .position(|template| template.svg == self.svg_text);
+        self.stroke_color =
+            svg_ops::preferred_color(&self.svg_text, "stroke").unwrap_or(self.stroke_color);
+        self.fill_color = svg_ops::preferred_color(&self.svg_text, "fill").unwrap_or(self.stroke_color);
+        self.needs_render = true;
+        self.dirty = true;
+        self.last_sent_pos = None;
+        self.last_sent_size = None;
+        self.last_passthrough = None;
+    }
+
+    fn apply_profile(&mut self, index: usize) {
+        if index >= self.profiles.len() || index == self.active_profile {
+            return;
+        }
+        self.sync_active_profile();
+        self.active_profile = index;
+        let profile = self.profiles[index].clone();
+        self.load_profile(&profile);
+        self.set_status(format!("Profil: {}", profile.name));
+    }
+
+    fn cycle_profile(&mut self) {
+        if self.profiles.len() < 2 {
+            self.set_status("Baru ada satu profil. Tambahkan profil lain dulu.");
+            return;
+        }
+        let next = (self.active_profile + 1) % self.profiles.len();
+        self.apply_profile(next);
+    }
+
+    fn add_profile(&mut self) {
+        self.sync_active_profile();
+        let mut profile = self.profiles[self.active_profile].clone();
+        profile.name = format!("Profil {}", self.profiles.len() + 1);
+        let name = profile.name.clone();
+        self.profiles.push(profile);
+        self.active_profile = self.profiles.len() - 1;
+        self.dirty = true;
+        self.set_status(format!("{name} dibuat dari setelan saat ini."));
+    }
+
+    fn remove_profile(&mut self) {
+        if self.profiles.len() <= 1 {
+            self.set_error("Minimal satu profil harus tetap ada.");
+            return;
+        }
+        self.sync_active_profile();
+        let removed = self.profiles.remove(self.active_profile);
+        if self.active_profile >= self.profiles.len() {
+            self.active_profile = self.profiles.len() - 1;
+        }
+        let profile = self.profiles[self.active_profile].clone();
+        self.load_profile(&profile);
+        self.set_status(format!(
+            "{} dihapus. Profil aktif: {}.",
+            removed.name, profile.name
+        ));
+    }
+
+    fn apply_colors(&mut self) {
+        let svg = svg_ops::recolor(&self.svg_text, Some(self.stroke_color), Some(self.fill_color));
+        if svg == self.svg_text {
+            return;
+        }
+        self.svg_text = svg;
+        self.selected_template = None;
+        self.needs_render = true;
+        self.dirty = true;
+        self.set_status("Warna crosshair diperbarui.");
+    }
+
+    fn share_payload(&self) -> SharePayload {
+        SharePayload {
+            svg: self.svg_text.clone(),
+            size: self.size,
+            opacity: self.opacity,
+            offset: [self.offset.x, self.offset.y],
+        }
+    }
+
+    fn open_share_modal(&mut self) {
+        self.share_code = share::encode(&self.share_payload());
+        self.share_paste.clear();
+        self.share_error = None;
+        self.share_modal_open = true;
+    }
+
+    fn start_update_check(&mut self) {
+        if matches!(self.update_state, UpdateState::Checking(_)) {
+            return;
+        }
+        self.set_status("Memeriksa pembaruan ke GitHub...");
+        self.update_state = UpdateState::Checking(update::check_async());
+    }
+
+    fn poll_update(&mut self) {
+        let received = match &self.update_state {
+            UpdateState::Checking(receiver) => match receiver.try_recv() {
+                Ok(result) => Some(result),
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    Some(Err("Pemeriksaan pembaruan berhenti.".to_owned()))
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => None,
+            },
+            _ => None,
+        };
+        if let Some(result) = received {
+            let message = match &result {
+                Ok(release) if update::is_newer(env!("CARGO_PKG_VERSION"), &release.tag) => {
+                    format!("Versi baru {} tersedia.", release.tag)
+                }
+                Ok(release) => format!("Sudah versi terbaru ({}).", release.tag),
+                Err(_) => "Cek pembaruan gagal. Mungkin sedang offline.".to_owned(),
+            };
+            self.update_state = UpdateState::Done(result);
+            self.set_status(message);
+        }
+    }
+
+    fn apply_shared(&mut self, payload: SharePayload) {
+        match self.apply_svg(payload.svg) {
+            Ok(()) => {
+                self.size = payload.size.clamp(32.0, 320.0);
+                self.opacity = payload.opacity.clamp(0.05, 1.0);
+                self.offset = egui::vec2(payload.offset[0], payload.offset[1]);
+                self.stroke_color =
+                    svg_ops::preferred_color(&self.svg_text, "stroke").unwrap_or(self.stroke_color);
+                self.fill_color =
+                    svg_ops::preferred_color(&self.svg_text, "fill").unwrap_or(self.stroke_color);
+                self.needs_render = true;
+                self.last_sent_pos = None;
+                self.share_modal_open = false;
+                self.set_status("Setelan dari kode berhasil dipakai.");
+            }
+            Err(error) => self.share_error = Some(format!("SVG tidak valid: {error}")),
+        }
+    }
+
     fn reset_all(&mut self) {
         self.svg_text = TEMPLATES[0].svg.to_owned();
         self.selected_template = Some(0);
@@ -531,6 +745,73 @@ impl CrosshairApp {
         });
 
         ui.add_space(10.0);
+        section_title(ui, "PROFIL CROSSHAIR", self.theme);
+        let mut selected_profile = None;
+        ui.horizontal(|ui| {
+            let active_name = self
+                .profiles
+                .get(self.active_profile)
+                .map(|profile| profile.name.clone())
+                .unwrap_or_else(|| "Profil".to_owned());
+            egui::ComboBox::from_id_salt("profile_combo")
+                .selected_text(active_name)
+                .width(150.0)
+                .show_ui(ui, |ui| {
+                    for (index, profile) in self.profiles.iter().enumerate() {
+                        if ui
+                            .selectable_label(index == self.active_profile, &profile.name)
+                            .clicked()
+                        {
+                            selected_profile = Some(index);
+                        }
+                    }
+                });
+
+            if let Some(profile) = self.profiles.get_mut(self.active_profile) {
+                let mut name = profile.name.clone();
+                if ui
+                    .add_sized([150.0, 26.0], egui::TextEdit::singleline(&mut name))
+                    .on_hover_text("Nama profil")
+                    .changed()
+                {
+                    let trimmed: String = name.trim().chars().take(24).collect();
+                    profile.name = if trimmed.is_empty() {
+                        "Profil".to_owned()
+                    } else {
+                        trimmed
+                    };
+                    self.dirty = true;
+                }
+            }
+
+            if ui
+                .button("Baru")
+                .on_hover_text("Duplikat profil ini")
+                .clicked()
+            {
+                self.add_profile();
+            }
+            if ui
+                .add_enabled(
+                    self.profiles.len() > 1,
+                    egui::Button::new("Hapus"),
+                )
+                .on_hover_text("Hapus profil aktif")
+                .clicked()
+            {
+                self.remove_profile();
+            }
+        });
+        if let Some(index) = selected_profile {
+            self.apply_profile(index);
+        }
+        ui.label(
+            egui::RichText::new("F9 berganti ke profil berikutnya, walau panel sedang tertutup.")
+                .small()
+                .weak(),
+        );
+
+        ui.add_space(8.0);
         section_title(ui, "TEMPLATE", self.theme);
         let available_width = ui.available_width();
         let tile_width = ((available_width - 24.0) / 4.0).max(68.0);
@@ -612,6 +893,24 @@ impl CrosshairApp {
             ui.label(format!("{:.0}%", self.opacity * 100.0));
         });
 
+        section_title(ui, "WARNA", self.theme);
+        ui.horizontal(|ui| {
+            ui.label("Garis");
+            if ui.color_edit_button_srgb(&mut self.stroke_color).changed() {
+                self.apply_colors();
+            }
+            ui.add_space(10.0);
+            ui.label("Isi");
+            if ui.color_edit_button_srgb(&mut self.fill_color).changed() {
+                self.apply_colors();
+            }
+            ui.label(
+                egui::RichText::new("Berlaku untuk semua elemen SVG ini.")
+                    .small()
+                    .weak(),
+            );
+        });
+
         ui.add_space(10.0);
         let edit_label = if self.edit_mode {
             "Kunci posisi (F8)"
@@ -649,24 +948,16 @@ impl CrosshairApp {
         });
 
         ui.horizontal(|ui| {
-            if ui.button("←").on_hover_text("Geser ke kiri 1 px").clicked() {
+            if ui.button("Kiri").clicked() {
                 self.nudge(egui::vec2(-1.0, 0.0));
             }
-            if ui
-                .button("→")
-                .on_hover_text("Geser ke kanan 1 px")
-                .clicked()
-            {
+            if ui.button("Kanan").clicked() {
                 self.nudge(egui::vec2(1.0, 0.0));
             }
-            if ui.button("↑").on_hover_text("Geser ke atas 1 px").clicked() {
+            if ui.button("Atas").clicked() {
                 self.nudge(egui::vec2(0.0, -1.0));
             }
-            if ui
-                .button("↓")
-                .on_hover_text("Geser ke bawah 1 px")
-                .clicked()
-            {
+            if ui.button("Bawah").clicked() {
                 self.nudge(egui::vec2(0.0, 1.0));
             }
             if ui.button("Tengah").clicked() {
@@ -680,6 +971,68 @@ impl CrosshairApp {
                 .small()
                 .weak(),
         );
+
+        ui.add_space(6.0);
+        section_title(ui, "LAYAR", self.theme);
+        ui.horizontal(|ui| {
+            let selected_text = self
+                .monitors
+                .get(self.monitor_index)
+                .map(|monitor| monitor::label(self.monitor_index, monitor))
+                .unwrap_or_else(|| "Layar utama".to_owned());
+            let mut selected = None;
+            egui::ComboBox::from_id_salt("monitor_combo")
+                .selected_text(selected_text)
+                .width(215.0)
+                .show_ui(ui, |ui| {
+                    for (index, monitor) in self.monitors.iter().enumerate() {
+                        if ui
+                            .selectable_label(
+                                index == self.monitor_index,
+                                monitor::label(index, monitor),
+                            )
+                            .on_hover_text(&monitor.name)
+                            .clicked()
+                        {
+                            selected = Some(index);
+                        }
+                    }
+                });
+            if let Some(index) = selected {
+                self.monitor_index = index;
+                self.offset = egui::Vec2::ZERO;
+                self.dirty = true;
+                self.last_sent_pos = None;
+                let label = monitor::label(index, &self.monitors[index]);
+                self.set_status(format!("Crosshair dipindah ke {label}."));
+            }
+            if ui
+                .button("Muat ulang")
+                .on_hover_text("Periksa daftar layar lagi")
+                .clicked()
+            {
+                self.monitors = monitor::list();
+                if self.monitor_index >= self.monitors.len() {
+                    self.monitor_index = self.monitors.len().saturating_sub(1);
+                }
+                self.last_sent_pos = None;
+                self.set_status(format!("{} layar terdeteksi.", self.monitors.len()));
+            }
+        });
+
+        ui.add_space(6.0);
+        if ui
+            .add_sized(
+                [ui.available_width(), 30.0],
+                egui::Button::new("Bagikan / tempel setelan"),
+            )
+            .on_hover_text("Tukar kode crosshair dengan orang lain")
+            .clicked()
+        {
+            self.open_share_modal();
+        }
+
+        ui.add_space(6.0);
         if ui
             .checkbox(&mut self.show_overlay, "Tampilkan crosshair (F7)")
             .changed()
@@ -718,7 +1071,14 @@ impl CrosshairApp {
             ui.colored_label(palette.danger, error);
         } else if let Some(status) = &self.install_status {
             if status.is_installed {
-                ui.label(format!("Terpasang di {}", status.executable.display()));
+                ui.add(
+                    egui::Label::new(format!(
+                        "Terpasang di {}",
+                        status.executable.display()
+                    ))
+                    .truncate(),
+                )
+                .on_hover_text(status.executable.display().to_string());
                 if status.running_from_install {
                     ui.label("Aplikasi ini berjalan dari folder instalasi.");
                 } else {
@@ -740,20 +1100,116 @@ impl CrosshairApp {
             }
         }
 
+        ui.add_space(6.0);
+        section_title(ui, "MULAI OTOMATIS", self.theme);
+        let mut autostart_choice = self.autostart_enabled;
+        if ui
+            .checkbox(&mut autostart_choice, "Jalankan saat Windows menyala")
+            .changed()
+        {
+            match autostart::set_enabled(autostart_choice) {
+                Ok(()) => {
+                    self.autostart_enabled = autostart_choice;
+                    self.autostart_error = None;
+                    self.set_status(if autostart_choice {
+                        "Crosshair Studio akan mulai otomatis di background."
+                    } else {
+                        "Autostart dimatikan."
+                    });
+                }
+                Err(error) => {
+                    self.autostart_enabled = autostart::is_enabled().unwrap_or(false);
+                    self.autostart_error = Some(format!("Autostart gagal diubah: {error}"));
+                }
+            }
+        }
+        if let Some(error) = &self.autostart_error {
+            ui.colored_label(palette.warning, error);
+        }
+
         ui.add_space(8.0);
         section_title(ui, "HOTKEY", self.theme);
         ui.label("F7  Tampilkan / sembunyikan crosshair");
         ui.label("F8  Atur posisi / kunci posisi");
+        ui.label("F9  Ganti ke profil berikutnya");
         if let Some(error) = &self.hotkey_error {
             ui.colored_label(
                 palette.warning,
                 format!("Hotkey global tidak aktif: {error}"),
             );
         }
+
+        ui.add_space(6.0);
+        section_title(ui, "PEMBARUAN", self.theme);
+        let checking = matches!(self.update_state, UpdateState::Checking(_));
+        let update_summary = match &self.update_state {
+            UpdateState::Done(Ok(release)) => Some((
+                update::is_newer(env!("CARGO_PKG_VERSION"), &release.tag),
+                release.tag.clone(),
+            )),
+            _ => None,
+        };
+        let update_error = match &self.update_state {
+            UpdateState::Done(Err(error)) => Some(error.clone()),
+            _ => None,
+        };
+        let mut start_check = false;
+        let mut open_releases = false;
+
+        ui.horizontal(|ui| {
+            ui.label(format!("Versi {}", env!("CARGO_PKG_VERSION")));
+            if checking {
+                ui.spinner();
+                ui.label("Memeriksa GitHub...");
+            } else if update_summary.is_none() && update_error.is_none() {
+                if ui.button("Cek pembaruan").clicked() {
+                    start_check = true;
+                }
+            }
+        });
+        if let Some((newer, tag)) = &update_summary {
+            if *newer {
+                ui.colored_label(palette.warning, format!("Versi baru {tag} tersedia."));
+                ui.horizontal(|ui| {
+                    if ui.button("Buka halaman rilis").clicked() {
+                        open_releases = true;
+                    }
+                    if ui.button("Cek lagi").clicked() {
+                        start_check = true;
+                    }
+                });
+            } else {
+                ui.horizontal(|ui| {
+                    ui.label("Sudah versi terbaru.");
+                    if ui.small_button("Cek lagi").clicked() {
+                        start_check = true;
+                    }
+                });
+            }
+        }
+        if let Some(error) = &update_error {
+            ui.label(
+                egui::RichText::new(format!("Gagal memeriksa: {error}"))
+                    .small()
+                    .weak(),
+            );
+            if ui.small_button("Coba lagi").clicked() {
+                start_check = true;
+            }
+        }
+        if start_check {
+            self.start_update_check();
+        }
+        if open_releases {
+            if let Err(error) = update::open_releases_page() {
+                self.set_error(error);
+            }
+        }
+
         ui.add_space(6.0);
         section_title(ui, "TENTANG", self.theme);
         ui.label("Menutup panel menyimpan aplikasi di system tray.");
-        ui.label(format!("Crosshair Studio  v{}", env!("CARGO_PKG_VERSION")));
+        ui.label("Crosshair Studio dibuat dengan Rust dan egui.");
         if let Some(error) = &self.tray_error {
             ui.colored_label(palette.warning, error);
         }
@@ -875,6 +1331,92 @@ impl CrosshairApp {
                 self.set_status(format!("Draft SVG dimuat: {}", path.display()));
             }
             Err(error) => self.svg_draft_error = Some(error),
+        }
+    }
+
+    fn share_modal(&mut self, ctx: &egui::Context) {
+        if !self.share_modal_open {
+            return;
+        }
+        let mut close = false;
+        let mut apply = false;
+        let palette = self.theme.palette();
+        egui::Modal::new(egui::Id::unique("share_settings"))
+            .frame(
+                egui::Frame::window(&ctx.style_of(self.theme.egui_theme()))
+                    .fill(palette.panel)
+                    .inner_margin(egui::Margin::same(18)),
+            )
+            .show(ctx, |ui| {
+                ui.set_min_width(470.0);
+                ui.heading("Bagikan setelan");
+                ui.label(
+                    egui::RichText::new(
+                        "Kirim kode ini ke teman. Mereka tinggal menempelkannya di aplikasi.",
+                    )
+                    .small()
+                    .weak(),
+                );
+                ui.add_space(6.0);
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.share_code)
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
+                ui.horizontal(|ui| {
+                    if ui.button("Salin kode").clicked() {
+                        ui.ctx().copy_text(self.share_code.clone());
+                        self.set_status("Kode setelan disalin.");
+                    }
+                    if ui.button("Segarkan").clicked() {
+                        self.share_code = share::encode(&self.share_payload());
+                        self.share_error = None;
+                    }
+                });
+
+                ui.add_space(8.0);
+                ui.separator();
+                ui.add_space(4.0);
+                ui.label("Tempel kode dari orang lain");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.share_paste)
+                        .hint_text("cs1:...")
+                        .desired_width(f32::INFINITY)
+                        .font(egui::TextStyle::Monospace),
+                );
+                if let Some(error) = &self.share_error {
+                    ui.colored_label(palette.danger, error);
+                }
+                ui.add_space(8.0);
+                ui.horizontal(|ui| {
+                    if ui.button("Tutup").clicked() {
+                        close = true;
+                    }
+                    if ui
+                        .add(
+                            egui::Button::new(
+                                egui::RichText::new("Terapkan").color(egui::Color32::WHITE),
+                            )
+                            .fill(palette.accent),
+                        )
+                        .clicked()
+                    {
+                        apply = true;
+                    }
+                });
+            });
+
+        if ctx.input_mut(|input| input.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
+            close = true;
+        }
+        if apply {
+            match share::decode(&self.share_paste) {
+                Ok(payload) => self.apply_shared(payload),
+                Err(error) => self.share_error = Some(error),
+            }
+        } else if close {
+            self.share_modal_open = false;
+            self.share_error = None;
         }
     }
 
@@ -1005,6 +1547,18 @@ impl CrosshairApp {
         }
     }
 
+    fn target_rect(&self, ppp: f32, fallback_size: egui::Vec2) -> (f32, f32, f32, f32) {
+        match self.monitors.get(self.monitor_index) {
+            Some(monitor) => (
+                monitor.x as f32,
+                monitor.y as f32,
+                monitor.width as f32,
+                monitor.height as f32,
+            ),
+            None => (0.0, 0.0, fallback_size.x * ppp, fallback_size.y * ppp),
+        }
+    }
+
     fn update_overlay(&mut self, ctx: &egui::Context) {
         if self.should_quit {
             ctx.send_viewport_cmd_to(
@@ -1022,25 +1576,15 @@ impl CrosshairApp {
             return;
         }
 
-        let monitor = ctx
+        let size = self.size.clamp(32.0, 320.0).round();
+        let panel_ppp = ctx.pixels_per_point().max(0.5);
+        let fallback_size = ctx
             .input(|input| input.viewport().monitor_size)
             .unwrap_or(egui::vec2(1920.0, 1080.0));
-        let size = self.size.clamp(32.0, 320.0).round();
-        let max_x = ((monitor.x - size) * 0.5).max(0.0);
-        let max_y = ((monitor.y - size) * 0.5).max(0.0);
-        let clamped = egui::vec2(
-            self.offset.x.clamp(-max_x, max_x),
-            self.offset.y.clamp(-max_y, max_y),
-        );
-        if (clamped - self.offset).length() > 0.01 {
-            self.offset = clamped;
-            self.dirty = true;
-            self.last_sent_pos = None;
-        }
-
+        let target = self.target_rect(panel_ppp, fallback_size);
         let initial_pos = egui::pos2(
-            (monitor.x - size) * 0.5 + self.offset.x,
-            (monitor.y - size) * 0.5 + self.offset.y,
+            (target.0 + (target.2 - size * panel_ppp) * 0.5) / panel_ppp + self.offset.x,
+            (target.1 + (target.3 - size * panel_ppp) * 0.5) / panel_ppp + self.offset.y,
         );
         let builder = egui::ViewportBuilder::default()
             .with_title("Crosshair")
@@ -1108,9 +1652,22 @@ impl CrosshairApp {
                     }
                 }
 
+                let ppp = vctx.pixels_per_point().max(0.5);
+                self.overlay_ppp = ppp;
+                let half_x = ((target.2 / ppp - size) * 0.5).max(0.0);
+                let half_y = ((target.3 / ppp - size) * 0.5).max(0.0);
+                let clamped = egui::vec2(
+                    self.offset.x.clamp(-half_x, half_x),
+                    self.offset.y.clamp(-half_y, half_y),
+                );
+                if (clamped - self.offset).length() > 0.01 {
+                    self.offset = clamped;
+                    self.dirty = true;
+                    self.last_sent_pos = None;
+                }
                 let want = egui::pos2(
-                    (monitor.x - size) * 0.5 + self.offset.x,
-                    (monitor.y - size) * 0.5 + self.offset.y,
+                    (target.0 + (target.2 - size * ppp) * 0.5) / ppp + self.offset.x,
+                    (target.1 + (target.3 - size * ppp) * 0.5) / ppp + self.offset.y,
                 );
                 if self.last_passthrough != Some(!self.edit_mode) {
                     vctx.send_viewport_cmd(egui::ViewportCommand::MousePassthrough(
@@ -1153,7 +1710,12 @@ impl CrosshairApp {
                 }
             },
         );
-        let physical = ((size * ctx.pixels_per_point()).round() as u32).max(1);
+        let ppp = if self.overlay_ppp > 0.0 {
+            self.overlay_ppp
+        } else {
+            ctx.pixels_per_point()
+        };
+        let physical = ((size * ppp).round() as u32).max(1);
         if self.show_overlay
             && (!self.overlay_shadow_disabled
                 || self.overlay_region_size != Some((physical, physical)))
@@ -1200,7 +1762,8 @@ impl CrosshairApp {
         }
     }
 
-    fn config(&self) -> Config {
+    fn config(&mut self) -> Config {
+        self.sync_active_profile();
         Config {
             svg: self.svg_text.clone(),
             size: self.size,
@@ -1208,6 +1771,9 @@ impl CrosshairApp {
             offset: [self.offset.x, self.offset.y],
             show_overlay: self.show_overlay,
             theme: self.theme,
+            profiles: self.profiles.clone(),
+            active_profile: self.active_profile,
+            monitor: self.monitor_index,
         }
     }
 }
@@ -1215,6 +1781,11 @@ impl CrosshairApp {
 impl eframe::App for CrosshairApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.poll_update();
+        if self.start_hidden {
+            self.start_hidden = false;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        }
         self.handle_hotkeys();
         self.handle_tray_actions(&ctx);
         self.handle_instance_signals(&ctx);
@@ -1233,6 +1804,7 @@ impl eframe::App for CrosshairApp {
 
         self.panel(ui, &ctx);
         self.svg_editor_modal(&ctx);
+        self.share_modal(&ctx);
         self.uninstall_modal(&ctx);
         self.ensure_texture(&ctx);
         self.update_overlay(&ctx);

@@ -21,6 +21,35 @@ pub enum ThemeMode {
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Profile {
+    pub name: String,
+    pub svg: String,
+    pub size: f32,
+    pub opacity: f32,
+    pub offset: [f32; 2],
+}
+
+impl Profile {
+    fn sanitized(mut self) -> Self {
+        self.name = self.name.trim().chars().take(24).collect();
+        if self.name.is_empty() {
+            self.name = "Profil".to_owned();
+        }
+        if self.svg == LEGACY_CLASSIC_GREEN {
+            self.svg = crate::templates::TEMPLATES[0].svg.to_owned();
+        }
+        if self.svg.trim().is_empty() || self.svg.len() > 1_000_000 {
+            self.svg = crate::templates::TEMPLATES[0].svg.to_owned();
+        }
+        self.size = self.size.clamp(32.0, 320.0);
+        self.opacity = self.opacity.clamp(0.05, 1.0);
+        self.offset[0] = self.offset[0].clamp(-10_000.0, 10_000.0);
+        self.offset[1] = self.offset[1].clamp(-10_000.0, 10_000.0);
+        self
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Config {
     pub svg: String,
     pub size: f32,
@@ -29,6 +58,12 @@ pub struct Config {
     pub show_overlay: bool,
     #[serde(default)]
     pub theme: ThemeMode,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub active_profile: usize,
+    #[serde(default)]
+    pub monitor: usize,
 }
 
 impl Default for Config {
@@ -40,6 +75,15 @@ impl Default for Config {
             offset: [0.0, 0.0],
             show_overlay: true,
             theme: ThemeMode::Dark,
+            profiles: vec![Profile {
+                name: "Profil 1".to_owned(),
+                svg: crate::templates::TEMPLATES[0].svg.to_owned(),
+                size: 120.0,
+                opacity: 1.0,
+                offset: [0.0, 0.0],
+            }],
+            active_profile: 0,
+            monitor: 0,
         }
     }
 }
@@ -69,6 +113,23 @@ impl Config {
         self.opacity = self.opacity.clamp(0.05, 1.0);
         self.offset[0] = self.offset[0].clamp(-10_000.0, 10_000.0);
         self.offset[1] = self.offset[1].clamp(-10_000.0, 10_000.0);
+        self.profiles = self
+            .profiles
+            .into_iter()
+            .take(20)
+            .map(Profile::sanitized)
+            .collect();
+        if self.profiles.is_empty() {
+            self.profiles.push(Profile {
+                name: "Profil 1".to_owned(),
+                svg: self.svg.clone(),
+                size: self.size,
+                opacity: self.opacity,
+                offset: self.offset,
+            });
+        }
+        self.active_profile = self.active_profile.min(self.profiles.len() - 1);
+        self.monitor = self.monitor.min(15);
         self
     }
 
@@ -142,5 +203,57 @@ mod tests {
         config.svg = LEGACY_CLASSIC_GREEN.to_owned();
 
         assert_eq!(config.sanitized().svg, crate::templates::TEMPLATES[0].svg);
+    }
+
+    #[test]
+    fn config_without_profiles_gains_one_profile() {
+        let value = serde_json::json!({
+            "svg": crate::templates::TEMPLATES[2].svg,
+            "size": 88.0,
+            "opacity": 0.5,
+            "offset": [12.0, -4.0],
+            "show_overlay": true
+        });
+
+        let config: Config = serde_json::from_value(value).unwrap();
+        assert!(config.profiles.is_empty());
+
+        let config = config.sanitized();
+        assert_eq!(config.profiles.len(), 1);
+        assert_eq!(config.profiles[0].svg, crate::templates::TEMPLATES[2].svg);
+        assert_eq!(config.profiles[0].size, 88.0);
+        assert_eq!(config.profiles[0].offset, [12.0, -4.0]);
+        assert_eq!(config.active_profile, 0);
+    }
+
+    #[test]
+    fn profile_values_are_clamped() {
+        let mut config = Config::default();
+        config.profiles = vec![Profile {
+            name: "   ".to_owned(),
+            svg: String::new(),
+            size: 900.0,
+            opacity: 0.0,
+            offset: [99_999.0, -99_999.0],
+        }];
+
+        let config = config.sanitized();
+        let profile = &config.profiles[0];
+        assert_eq!(profile.name, "Profil");
+        assert_eq!(profile.svg, crate::templates::TEMPLATES[0].svg);
+        assert_eq!(profile.size, 320.0);
+        assert_eq!(profile.opacity, 0.05);
+        assert_eq!(profile.offset, [10_000.0, -10_000.0]);
+    }
+
+    #[test]
+    fn active_profile_and_monitor_are_clamped() {
+        let mut config = Config::default();
+        config.active_profile = 99;
+        config.monitor = 99;
+
+        let config = config.sanitized();
+        assert_eq!(config.active_profile, 0);
+        assert_eq!(config.monitor, 15);
     }
 }
