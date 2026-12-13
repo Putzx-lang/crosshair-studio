@@ -1,5 +1,9 @@
 # Crosshair Studio
 
+<p align="center">
+  <img src="docs/screenshots/logo.png" alt="Crosshair Studio" width="420">
+</p>
+
 Overlay crosshair ringan untuk Windows, ditulis dengan Rust. Semua bentuk crosshair berasal
 dari **SVG** — tidak ada file PNG yang dipakai sebagai aset crosshair. Kamu bisa memakai
 template bawaan, memuat file `.svg` sendiri, atau menulis/menempel kode SVG langsung di
@@ -30,7 +34,7 @@ tambahan.
   ditembus klik. Hanya bentuk SVG yang dirender.
 - Panel tiga tab tanpa scroll: **Crosshair**, **Atur**, dan **Pengaturan**.
 - **Profil crosshair per game.** Setiap profil menyimpan bentuk, ukuran, opasitas, dan
-  posisinya sendiri. Ganti profil dari panel atau tekan **F9**.
+  posisinya sendiri. Ganti profil dari panel atau tekan **Shift+F9**.
 - **Warna cepat.** Ganti warna garis dan warna isi tanpa mengedit kode SVG.
 - **Kode bagikan.** Setelan bisa disalin sebagai kode `cs1:...` lalu ditempel di komputer
   lain.
@@ -55,22 +59,27 @@ tambahan.
 2. Di tab **Crosshair**, pilih template atau profil. Muat file SVG atau buka editor kalau
    ingin bentuk sendiri.
 3. Di tab **Atur**, sesuaikan ukuran, opasitas, warna, layar, dan posisi. Aktifkan
-   **Atur posisi (F8)** untuk menyeret crosshair; Esc atau F8 menguncinya.
-4. Tekan **F7** untuk menampilkan atau menyembunyikan crosshair.
+   **Atur posisi (Shift+F8)** untuk menyeret crosshair; Esc atau Shift+F8 menguncinya.
+4. Tekan **Shift+F7** untuk menampilkan atau menyembunyikan crosshair.
 5. Menutup panel menyimpannya di tray. Dari tray kamu bisa membuka panel lagi atau keluar.
 
 ### Hotkey global
 
-Hotkey tetap dan bisa dipakai walau panel tidak fokus:
+Hotkey memakai kombinasi **Shift** supaya tidak bentrok dengan tombol F7/F8/F9 yang
+sering dipakai game. Hotkey tetap bisa dipakai walau panel tidak fokus:
 
 | Tombol | Fungsi |
 | --- | --- |
-| **F7** | Tampilkan / sembunyikan overlay. |
-| **F8** | Nyalakan / matikan mode atur posisi. |
-| **F9** | Ganti ke profil crosshair berikutnya. |
+| **Shift+F7** | Tampilkan / sembunyikan overlay. |
+| **Shift+F8** | Nyalakan / matikan mode atur posisi. |
+| **Shift+F9** | Ganti ke profil crosshair berikutnya. |
 
-Hotkey belum bisa diubah dari panel. Kalau bentrok dengan game, ubah di kode
+Hotkey belum bisa diubah dari panel. Kalau masih bentrok dengan game lain, ubah di kode
 (`src/app.rs`, fungsi `setup_hotkeys`).
+
+Kalau hotkey tidak merespons saat game sedang fokus, jalankan game dan aplikasi ini dengan
+tingkat hak yang sama — misalnya sama-sama tanpa administrator, atau sama-sama sebagai
+administrator.
 
 ### Profil
 
@@ -80,7 +89,7 @@ kamu lakukan otomatis masuk ke profil yang sedang aktif.
 - **Baru** menduplikat profil aktif menjadi profil baru.
 - **Hapus** menghapus profil aktif (minimal satu profil harus tersisa).
 - Nama profil bisa langsung diedit di kolom sebelah dropdown.
-- **F9** berpindah ke profil berikutnya.
+- **Shift+F9** berpindah ke profil berikutnya.
 
 ### Kode bagikan
 
@@ -110,10 +119,9 @@ lagi (misalnya setelah mencolok monitor baru).
 | --- | --- |
 | ![Tab Atur](docs/screenshots/panel-atur.png) | ![Tab Pengaturan](docs/screenshots/panel-pengaturan.png) |
 
-![Overlay](docs/screenshots/overlay.png)
+Contoh overlay saat dipakai di game:
 
-> Gambar di atas masih placeholder. Ganti file di `docs/screenshots/` dengan screenshot asli
-> tanpa mengubah nama file.
+![Overlay di game](docs/screenshots/overlay.png)
 
 ## Build dari source
 
@@ -163,6 +171,14 @@ file tersebut kalau ingin mulai dari awal.
   dengan risiko sendiri.
 - Crosshair tetap tampil di atas panel saat panel dibuka. Tutup panel ke tray kalau ingin
   melihat overlay tanpa panel.
+
+## Dibangun dengan AI
+
+Aplikasi ini dikembangkan dengan bantuan AI (*AI-assisted development*). Walaupun sudah
+diuji, bisa saja masih ada bug, tampilan yang kurang rapi, atau perilaku yang belum
+sempurna. Kalau kamu menemukan masalah, mohon dimaklumi dan laporkan lewat
+[Issues](https://github.com/Putzx-lang/crosshair-studio/issues) supaya bisa diperbaiki.
+Terima kasih sudah sabar. 🙏
 
 ## Lisensi
 

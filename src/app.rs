@@ -1,7 +1,7 @@
 use std::time::{Duration, Instant};
 
 use eframe::egui;
-use global_hotkey::hotkey::{Code, HotKey};
+use global_hotkey::hotkey::{Code, HotKey, Modifiers};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 
 use crate::config::{Config, Profile, ThemeMode};
@@ -191,7 +191,7 @@ impl CrosshairApp {
         let selected_template = TEMPLATES.iter().position(|t| t.svg == config.svg);
         let first_run = !Config::exists();
         let (hotkey_manager, hotkey_rx, hotkey_error) = match Self::setup_hotkeys(&cc.egui_ctx) {
-            Ok((manager, rx)) => (Some(manager), Some(rx), None),
+            Ok((manager, rx, warning)) => (Some(manager), Some(rx), warning),
             Err(error) => {
                 eprintln!("Global hotkeys unavailable: {error}");
                 (None, None, Some(error))
@@ -326,18 +326,30 @@ impl CrosshairApp {
 
     fn setup_hotkeys(
         ctx: &egui::Context,
-    ) -> Result<(GlobalHotKeyManager, std::sync::mpsc::Receiver<HotkeyAction>), String> {
+    ) -> Result<
+        (
+            GlobalHotKeyManager,
+            std::sync::mpsc::Receiver<HotkeyAction>,
+            Option<String>,
+        ),
+        String,
+    > {
         let manager = GlobalHotKeyManager::new().map_err(|error| error.to_string())?;
-        let toggle = HotKey::new(None, Code::F7);
-        let edit = HotKey::new(None, Code::F8);
-        let profile = HotKey::new(None, Code::F9);
-        manager
-            .register(toggle)
-            .map_err(|error| error.to_string())?;
-        manager.register(edit).map_err(|error| error.to_string())?;
-        manager
-            .register(profile)
-            .map_err(|error| error.to_string())?;
+        // Shift dipakai supaya tidak bentrok dengan tombol F7/F8/F9 milik game.
+        let toggle = HotKey::new(Some(Modifiers::SHIFT), Code::F7);
+        let edit = HotKey::new(Some(Modifiers::SHIFT), Code::F8);
+        let profile = HotKey::new(Some(Modifiers::SHIFT), Code::F9);
+        let mut failures = Vec::new();
+        for (hotkey, label) in [
+            (toggle, "Shift+F7"),
+            (edit, "Shift+F8"),
+            (profile, "Shift+F9"),
+        ] {
+            if let Err(error) = manager.register(hotkey) {
+                eprintln!("Hotkey {label} gagal didaftarkan: {error}");
+                failures.push(format!("{label}: {error}"));
+            }
+        }
 
         let (tx, rx) = std::sync::mpsc::channel();
         let ctx = ctx.clone();
@@ -367,7 +379,15 @@ impl CrosshairApp {
                 }
             })
             .map_err(|error| error.to_string())?;
-        Ok((manager, rx))
+        let warning = if failures.is_empty() {
+            None
+        } else {
+            Some(format!(
+                "Sebagian hotkey gagal didaftarkan ({})",
+                failures.join("; ")
+            ))
+        };
+        Ok((manager, rx, warning))
     }
 
     fn set_status(&mut self, text: impl Into<String>) {
@@ -446,9 +466,9 @@ impl CrosshairApp {
             tray.set_overlay_visible(visible);
         }
         self.set_status(if visible {
-            "Crosshair ditampilkan (F7)."
+            "Crosshair ditampilkan (Shift+F7)."
         } else {
-            "Crosshair disembunyikan (F7)."
+            "Crosshair disembunyikan (Shift+F7)."
         });
     }
 
@@ -806,7 +826,7 @@ impl CrosshairApp {
             self.apply_profile(index);
         }
         ui.label(
-            egui::RichText::new("F9 berganti ke profil berikutnya, walau panel sedang tertutup.")
+            egui::RichText::new("Shift+F9 berganti ke profil berikutnya, walau panel sedang tertutup.")
                 .small()
                 .weak(),
         );
@@ -913,9 +933,9 @@ impl CrosshairApp {
 
         ui.add_space(10.0);
         let edit_label = if self.edit_mode {
-            "Kunci posisi (F8)"
+            "Kunci posisi (Shift+F8)"
         } else {
-            "Atur posisi (F8)"
+            "Atur posisi (Shift+F8)"
         };
         let palette = self.theme.palette();
         let edit_text = if self.edit_mode {
@@ -1034,7 +1054,7 @@ impl CrosshairApp {
 
         ui.add_space(6.0);
         if ui
-            .checkbox(&mut self.show_overlay, "Tampilkan crosshair (F7)")
+            .checkbox(&mut self.show_overlay, "Tampilkan crosshair (Shift+F7)")
             .changed()
         {
             self.dirty = true;
@@ -1129,9 +1149,9 @@ impl CrosshairApp {
 
         ui.add_space(8.0);
         section_title(ui, "HOTKEY", self.theme);
-        ui.label("F7  Tampilkan / sembunyikan crosshair");
-        ui.label("F8  Atur posisi / kunci posisi");
-        ui.label("F9  Ganti ke profil berikutnya");
+        ui.label("Shift+F7  Tampilkan / sembunyikan crosshair");
+        ui.label("Shift+F8  Atur posisi / kunci posisi");
+        ui.label("Shift+F9  Ganti ke profil berikutnya");
         if let Some(error) = &self.hotkey_error {
             ui.colored_label(
                 palette.warning,

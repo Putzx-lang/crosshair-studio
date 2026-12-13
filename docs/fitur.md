@@ -9,7 +9,7 @@ implementasinya. Versi terakhir yang memuat semuanya: **v0.3.0** (13 Desember 20
 - Satu profil menyimpan bentuk SVG, ukuran, opasitas, dan offset X/Y sekaligus.
 - Profil bisa dibuat (duplikat profil aktif), diganti nama, dan dihapus. Minimal satu
   profil harus tersisa.
-- **F9** berpindah ke profil berikutnya tanpa membuka panel.
+- **Shift+F9** berpindah ke profil berikutnya tanpa membuka panel.
 - Profil disimpan di `config.json` (`profiles`, `active_profile`); perubahan otomatis
   masuk ke profil aktif.
 - Implementasi: `Profile` di `src/config.rs`, UI profil di `src/app.rs`.
@@ -64,12 +64,14 @@ implementasinya. Versi terakhir yang memuat semuanya: **v0.3.0** (13 Desember 20
 
 | Tombol | Fungsi |
 | --- | --- |
-| F7 | Tampilkan / sembunyikan overlay. |
-| F8 | Nyalakan / matikan mode atur posisi. |
-| F9 | Ganti ke profil crosshair berikutnya. |
+| Shift+F7 | Tampilkan / sembunyikan overlay. |
+| Shift+F8 | Nyalakan / matikan mode atur posisi. |
+| Shift+F9 | Ganti ke profil crosshair berikutnya. |
 
-Hotkey masih tetap (belum bisa diubah dari panel). Kalau bentrok dengan game, ubah di
-`src/app.rs`, fungsi `setup_hotkeys`.
+Kombinasi Shift dipakai supaya tidak bentrok dengan tombol F7/F8/F9 milik game. Hotkey
+masih tetap (belum bisa diubah dari panel). Kalau masih bentrok, ubah di `src/app.rs`,
+fungsi `setup_hotkeys`. Kalau game berjalan sebagai administrator, jalankan aplikasi dengan
+tingkat hak yang sama agar hotkey tetap diterima.
 
 ## Penyimpanan dan flag CLI
 
@@ -86,11 +88,18 @@ Hotkey masih tetap (belum bisa diubah dari panel). Kalau bentrok dengan game, ub
 1. Panduan SmartScreen ada di bagian **Download** (More info → Run anyway).
 2. Screenshot tersedia di `docs/screenshots/` (masih placeholder, siap diganti).
 3. Spesifikasi sistem dicantumkan: Windows 10/11 64-bit, sekitar 7,8 MB, tanpa WebView2.
-4. Hotkey disinkronkan: F7/F8/F9 terdokumentasi, dan catatan bahwa hotkey belum bisa
-   diubah dari panel (bukan lewat tab Pengaturan).
+4. Hotkey disinkronkan: Shift+F7/Shift+F8/Shift+F9 terdokumentasi, dan catatan bahwa
+   hotkey belum bisa diubah dari panel (bukan lewat tab Pengaturan).
 5. Tautan langsung ke halaman Releases dan bagian lisensi MIT ditambahkan.
+
+## Catatan proyek
+
+Aplikasi ini dikembangkan dengan bantuan AI. Bug dan kekurangan masih mungkin ada; laporan
+bisa dikirim lewat Issues di repositori.
 
 ## Riwayat rilis
 
+- **v0.3.1** — hotkey dipindah ke Shift+F7/Shift+F8/Shift+F9 supaya tidak bentrok dengan
+  game, screenshot dan logo asli di README, catatan AI dan bug.
 - **v0.3.0** — profil, color override, kode bagikan, pemilih monitor + DPI, autostart,
   cek pembaruan, wizard installer. Catatan rilis: `docs/release-notes-v0.3.0.md`.
